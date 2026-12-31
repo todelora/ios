@@ -61,6 +61,8 @@ jobs:
 
   build-and-test:
     runs-on: macos-15
+    permissions:
+      contents: write # dev-latest and ci-evidence prereleases
     steps:
       - uses: actions/checkout@v7
       - name: Tools
@@ -105,15 +107,28 @@ jobs:
         run: |
           app="$(find build/dd/Build/Products -name 'HeyGenda.app' -path '*iphonesimulator*' | head -1)"
           [ -n "$app" ] && ditto -c -k --keepParent "$app" build/HeyGenda-Dev-iOS-Simulator.zip || true
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: ios-dev-build
-          path: |
-            build/HeyGenda-Dev-iOS-Simulator.zip
-            build/ui-tests.xcresult
-            build/storekit-tests.xcresult
-          if-no-files-found: ignore
+      # Dev build on the rolling "dev-latest" prerelease (no GitHub Actions storage, owner decision 2026-12-31), push to
+      # main only: https://github.com/<owner>/<repo>/releases/download/dev-latest/HeyGenda-Dev-iOS-Simulator.zip is the newest one.
+      - name: Publish to dev-latest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/dev-latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1 || gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/dev-latest -f sha="$GITHUB_SHA" >/dev/null
+          notes="Todelora Dev for the iOS Simulator (unsigned simulator build, talks to the Dev environment only). Built from $GITHUB_SHA on $(date -u +%Y-%m-%d)."
+          if gh release view dev-latest >/dev/null 2>&1; then
+            gh release edit dev-latest --prerelease --title "Todelora Dev for iOS Simulator (latest)" --notes "$notes"
+          else
+            gh release create dev-latest --prerelease --title "Todelora Dev for iOS Simulator (latest)" --notes "$notes" --verify-tag
+          fi
+          gh release upload dev-latest build/HeyGenda-Dev-iOS-Simulator.zip --clobber
+      - name: Publish failure evidence to the ci-evidence prerelease
+        if: failure()
+        continue-on-error: true  # a fork pull request has a read-only token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_TARGET: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/ci-evidence.sh ios-build-and-test build/ui-tests.xcresult build/storekit-tests.xcresult
 
   prod-config:
     # Production configuration (D-041): the HeyGenda-Prod scheme builds for the simulator with a placeholder bundle id
@@ -167,7 +182,7 @@ jobs:
       contents: write
     # Real screenshots from the running app (XCUITest on the simulator, small and large iPhone, both themes) compared
     # with the reviewed baselines in docs/screenshots/iphone (AL1-SPEC-0014 §11.4). A difference fails; the new set
-    # and the diffs are uploaded for review. Baselines change only by committing a reviewed set from this artifact.
+    # and the diffs of a failed run go to the ci-evidence prerelease. Baselines change only by a reviewed commit of CI images.
     needs: build-and-test
     runs-on: macos-15
     steps:
@@ -192,17 +207,13 @@ jobs:
           git diff --cached --quiet && { echo "No changes"; exit 0; }
           git commit -m "Visual candidates from CI run ${GITHUB_RUN_ID} (${GITHUB_SHA::7}) for review [skip ci]"
           git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: iphone-screenshots
-          path: docs/screenshots/iphone
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: iphone-visual-diff
-          path: ${{ runner.temp }}/diff
-          if-no-files-found: ignore
+      - name: Publish failure evidence to the ci-evidence prerelease
+        if: failure()
+        continue-on-error: true  # a fork pull request has a read-only token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_TARGET: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/ci-evidence.sh iphone-screenshots docs/screenshots/iphone "$RUNNER_TEMP/diff"
 
   store-screenshots:
     # App Store screenshots from the Release build (AL1-SPEC-0026 BRAND-16): only on candidates/** branches, committed

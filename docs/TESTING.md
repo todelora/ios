@@ -12,8 +12,8 @@
 | Two devices against the real backend devserver | see todelora/macos [TESTING.md](https://github.com/todelora/macos/blob/main/docs/TESTING.md#end-to-end-against-the-real-backend) | local; passed 2026-12-10 (two devices, shared lists between two accounts, guest-to-account migration) |
 
 The development Mac has no Xcode, so the iOS build, the simulator tests and the iPhone screenshots were run only in CI;
-their results are in the Actions run of each commit (artifact `ios-dev-build` holds the simulator app and the
-`.xcresult`). Unit test results: 133 passed, 0 failed (local run 2026-12-10, macOS host).
+their results are in the Actions run of each commit (CI keeps nothing in GitHub Actions storage: the simulator app of
+each push to `main` is on the prerelease `dev-latest`, and the `.xcresult` of a failed run on the rolling prerelease `ci-evidence` (`<run id>-<attempt>-<job>.zip`, kept 14 days)). Unit test results: 133 passed, 0 failed (local run 2026-12-10, macOS host).
 
 Not covered yet: cross-client sync with Android/Windows and with the DEV deployment (see DELIVERY-NOTES), device
 builds (no provisioning), mail (not available on Apple).
@@ -21,8 +21,8 @@ builds (no provisioning), mail (not available on Apple).
 ## Visual baselines (AL1-SPEC-0014)
 
 `docs/screenshots/iphone` holds the reviewed baselines. CI regenerates the set on every push and pull request and fails
-when an image is missing, changes size or has more than 0.002 % changed pixels; the new set (`iphone-screenshots`) and
-the diffs (`iphone-visual-diff`) are uploaded. To change the baselines, push the change to a `candidates/<name>` branch: there CI
+when an image is missing, changes size or has more than 0.002 % changed pixels; on failure the new set and
+the diffs go to the rolling prerelease `ci-evidence` (`<run id>-<attempt>-<job>.zip`, kept 14 days). To change the baselines, push the change to a `candidates/<name>` branch: there CI
 does not compare but commits the generated set back to the branch (`Visual candidates from CI run …`, and the App Store
 set from `store-screenshots`). Look at every changed image at real size in both themes, then bring the change and the
 reviewed set to `main` together, naming the changed images and the reason. CI never commits to `main`. Local gate:
@@ -37,8 +37,8 @@ scripts/upgrade-check-ios.sh [old-commit]   # default 4fc2837, the last build na
 ```
 
 CI runs it in the workflow `upgrade-check` (`.github/workflows/upgrade-check.yml`, macos-15, every push to `main` and
-`candidates/**`, and by hand with another old commit). The evidence (report, dumps, screenshots, preferences, logs) is
-the artifact `iphone-upgrade-check`, and the report is also the run's summary. Same check as todelora/macos
+`candidates/**`, and by hand with another old commit). The evidence (report, dumps, screenshots, preferences, logs) of a failed run is
+on the rolling prerelease `ci-evidence` (`<run id>-<attempt>-<job>.zip`, kept 14 days), and the report is also the run's summary. Same check as todelora/macos
 `scripts/upgrade-check.sh`, through the app's real Simulator data container:
 
 1. It exports the old commit with `git archive` and builds the Simulator app of that commit and of the current tree
