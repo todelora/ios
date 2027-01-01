@@ -31,18 +31,47 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         // Best-effort background sync: the system decides if and when this runs (no guaranteed background sync).
         BGTaskScheduler.shared.register(forTaskWithIdentifier: AppDelegate.refreshTask, using: nil) { task in
-            AppDelegate.scheduleRefresh()
-            let work = Task { @MainActor in await AppDelegate.model?.syncNow() }
+            let work = Task { @MainActor in
+                AppDelegate.scheduleRefresh()
+                await AppDelegate.model?.syncNow()
+            }
             task.expirationHandler = { work.cancel() }
             Task { _ = await work.value; task.setTaskCompleted(success: true) }
         }
         return true
     }
 
-    static func scheduleRefresh() {
+    /// The background refresh follows the account's Sync schedule interval (adaptive sync, BL-098), never sooner than
+    /// 15 minutes (the same floor as Android's WorkManager); without a preference from the server, 30 minutes as before.
+    /// The system still decides if and when it runs. There is no event stream and no polling in the background.
+    @MainActor static func scheduleRefresh() {
         let req = BGAppRefreshTaskRequest(identifier: refreshTask)
-        req.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        req.earliestBeginDate = Date(timeIntervalSinceNow: refreshInterval(model?.adaptive?.schedule.serverPreference))
         try? BGTaskScheduler.shared.submit(req)
+    }
+
+    static func refreshInterval(_ preference: SyncPreference?) -> TimeInterval {
+        guard let preference else { return 30 * 60 }
+        return TimeInterval(max(15, preference.intervalMinutes) * 60)
+    }
+
+    /// Going to the background: the kit closes the event stream and sends a background heartbeat, and a queued change
+    /// is uploaded first. iOS suspends the app within seconds, so this asks for a short background window (at most
+    /// 10 s, ended early once nothing is pending) in which that best-effort work can finish.
+    @MainActor static func finishInBackground() {
+        guard let model, model.adaptive?.running == true else { return }
+        let window = BackgroundWindow()
+        window.id = UIApplication.shared.beginBackgroundTask(withName: "todelora.sync.background") { window.end() }
+        guard window.id != .invalid else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000) // the background heartbeat (one request)
+            for _ in 0..<34 {
+                let busy = model.adaptive?.syncPending == true || model.adaptive?.nextUpload != nil || model.syncStatus.state == .syncing
+                if !busy { break }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            window.end()
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
@@ -64,6 +93,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         case "event": model?.route = .event(id)
         default: break
         }
+    }
+}
+
+/// One background-task assertion, ended once (by the work or by the system's expiration handler).
+@MainActor final class BackgroundWindow {
+    var id = UIBackgroundTaskIdentifier.invalid
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 
@@ -114,9 +153,10 @@ struct HeyGendaApp: App {
                 .onOpenURL { AppDelegate.open($0) }
         }
         .onChange(of: phase) { _, p in
-            if p == .background { AppDelegate.scheduleRefresh() }
+            if p == .background { AppDelegate.finishInBackground(); AppDelegate.scheduleRefresh() }
             if p == .active {
-                model.scheduleSync(delay: 0.3)
+                // The adaptive schedule syncs and sends a heartbeat on its own when the app comes back (BL-098).
+                if model.adaptive?.running != true { model.scheduleSync(delay: 0.3) }
                 // Re-reads the space's file plan (T18) and retries a space that could not be reached (AL1-SPEC-0022 §13).
                 Task { await model.refreshAccount() }
             }
