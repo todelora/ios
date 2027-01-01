@@ -48,9 +48,9 @@ when they differ. Change it there and run `scripts/sync-kit.sh`.
 
 ## Related repositories
 
-[todelora/macos](https://github.com/todelora/macos) · [heygenda-android](https://github.com/todelora/android) (reference client) ·
-[heygenda-windows](https://github.com/todelora/windows) · [heygenda-backend](https://github.com/todelora/backend) (API and contract) ·
-[heygenda-www](https://github.com/todelora/www)
+[todelora/macos](https://github.com/todelora/macos) · [todelora/android](https://github.com/todelora/android) (reference client) ·
+[todelora/windows](https://github.com/todelora/windows) · [todelora/backend](https://github.com/todelora/backend) (API and contract) ·
+[todelora/www](https://github.com/todelora/www)
 
 ## Contributing and security
 
