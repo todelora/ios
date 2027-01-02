@@ -229,6 +229,18 @@ its tag and the Lists tab its Spaces section. No automation (D-001). Needs the o
 turning Spaces on and off, the poster, a dashboard with VoiceOver and large Dynamic Type, My Year carry-over, and a
 Space turned on on another device appearing here against DEV.
 
+## Private Spaces (BL-094, 2027-01-02)
+
+Written on Windows and built and tested on GitHub-hosted macOS runners only; the Swift quality gate ran in CI, not
+locally. The claim (`POST /v1/private-spaces/claim`, once per start after the push and before the pull, quiet on
+409/403/404), `kind: private` records, the owner controls (Archive, Restore, Export…, final Delete) and the Health-like
+privacy (no task text in reminders, no usage statistics, files out of the share sheet) are all in the shared kit
+(todelora/macos#14), mirrored since todelora/ios#12. On the iPhone a Private Space appears under Spaces → Private
+Spaces and, pinned by default, in the Lists tab; the app target has no share UI of its own, so nothing else is wired.
+The synthetic fixtures have no Private Space, so no screenshot shows one. Needs the owner's Mac and an iPhone or
+simulator: a claim against DEV with an operator assignment for the test address, the Private Spaces list, Archive and
+Restore, Export…, the final Delete, and a reminder of a private-space task showing no task text.
+
 ## Known gaps
 
 Nested note folders UI, loading pasted web pictures, repeating events (no contract field),
