@@ -51,9 +51,6 @@ extension AccessibilityAuditTests {
         contrast("space-home", "'Show progress (done out of all tasks)'", "text on chrome 11.5:1 light, 14.6:1 dark"),
         contrast("space-home", "'Tomorrow'", "task row date, text-muted on panel 5.8:1 light, 7.9:1 dark"),
         contrast("space-home", "'Water the plants'", "text on panel 12.2:1 light, 12.7:1 dark"),
-        // The Home dashboard's add bar: the placeholder "Add a task to Home" (label "New task in Home") beside the
-        // category menu and Add; checked in the screenshots small-space-home.png and large-space-home.png.
-        visible("space-home", "'New task in Home'", "small-space-home.png, large-space-home.png"),
         // The Lists tab's Work list moved down under the new Spaces section, and the pinned Home Space row in it
         // (reported at Accessibility XL in run 53237345894).
         contrast("lists", "'Work'", "text on chrome 11.5:1 light, 14.6:1 dark"),
