@@ -180,6 +180,7 @@ public actor SyncEngine {
             try await push(tenant)
             try await pull(tenant)
             try mergeDuplicateTags()
+            try store.write { try SpaceSync.finishMoves(in: $0) }
             try await downloadPictures(tenant)
             // Conflict copies are created while pushing, and each task change carries one completion record (history
             // made before Cloud Sync included): send what is waiting in this same run, in a bounded number of rounds.
@@ -205,7 +206,8 @@ public actor SyncEngine {
         } else if e.code == "ENTITLEMENT_REQUIRED" {
             let readOnly = e.body?.string("entitlement_state") == "read_only"
             set(readOnly ? .readOnlyPlan : .planRequired,
-                readOnly ? "The plan ended: cloud data is read-only. New changes stay on this device." : "Cloud Sync needs a paid plan for this space. Your data stays on this device.")
+                readOnly ? "The plan ended: cloud data is read-only. New changes stay on this device."
+                    : "Cloud Sync is not available for this account on this server yet. Your data stays on this device, and Todelora tries again later.")
         } else if e.code == "UNAUTHENTICATED" || e.code == "REFRESH_INVALID" || e.code == "REFRESH_REUSED" || e.status == 401 {
             set(.authRequired, "Sign in again to resume Cloud Sync. Nothing was deleted.")
         } else if e.code == "TENANT_NOT_FOUND" {
@@ -275,7 +277,12 @@ public actor SyncEngine {
 
     func push(_ tenant: String) async throws {
         sentStamps.removeAll()
-        let pending = store.outbox().sorted { ($0.kind.pushOrder, $0.seq) < ($1.kind.pushOrder, $1.seq) }
+        // Containers before contents; a Space's deletion before tag deletions (BL-091).
+        let outbox = store.outbox()
+        let deleted = Set(outbox.filter { store.record($0.kind, $0.id)?.deletedUtc != nil }.map(\.seq))
+        let pending = outbox.sorted {
+            ($0.kind.pushRank(deleted: deleted.contains($0.seq)), $0.seq) < ($1.kind.pushRank(deleted: deleted.contains($1.seq)), $1.seq)
+        }
         var batch: [(OutboxRow, JSONObject)] = []
         var bytes = 0
         for row in pending {
@@ -428,6 +435,18 @@ public actor SyncEngine {
                     try Store.enqueue(.task, row.id, in: db)
                 }
             }
+        case "conflict" where row.kind.isSpace:
+            // Todelora Spaces: the cloud's configuration is adopted, an item keeps this edit on the newer version. No copies.
+            try store.write { db in
+                try SpaceSync.conflict(row, result, in: db)
+                try Store.completeOutbox(row.kind, row.id, mutationId: row.mutationId, in: db)
+            }
+        case "rejected" where row.kind == .tag && result.string("code") == "TAG_IN_USE":
+            // A Space on another device uses the tag deleted here: the cloud kept it, and so does this device.
+            try store.write { db in
+                if try Store.record(.tag, row.id, in: db)?.deletedUtc != nil { try SpaceSync.restoreTag(row, in: db) }
+                try Store.completeOutbox(row.kind, row.id, mutationId: row.mutationId, in: db)
+            }
         case "conflict":
             try store.write { db in
                 if try self.adoptOwnEarlierCreate(row, result, in: db) { return }
@@ -467,6 +486,8 @@ public actor SyncEngine {
         switch kind {
         case .note: return Note(json: r.json).displayTitle
         case .list, .group, .noteFolder, .tag: return r.json.string("name") ?? "Item"
+        case .spaceConfig: return SpaceRules.displayName(SpaceConfig(json: r.json)) + " Space"
+        case .spaceItem: return SpaceRules.itemTypeName(SpaceItem(json: r.json).itemType) + " in a Space"
         default: return r.json.string("title") ?? "Item"
         }
     }
@@ -520,7 +541,7 @@ public actor SyncEngine {
             }
         case .list, .noteFolder, .group:
             break // containers: the server version wins; contents keep their ids
-        case .tag, .tagLink:
+        case .tag, .tagLink, .spaceConfig, .spaceItem:
             report = false
         }
         if let current, !currentDeleted { try applyRecord(row.kind, current, force: true, in: db) }
@@ -658,6 +679,7 @@ public actor SyncEngine {
             }
         case .task: workspace.reminders.cancel(taskId: id)
         case .event: workspace.reminders.cancel(eventId: id)
+        case .spaceConfig: try SpaceSync.dropItems(ofSpace: id, in: db) // its tags, links and tasks stay
         default: break
         }
     }
