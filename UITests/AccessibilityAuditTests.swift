@@ -2,10 +2,10 @@ import XCTest
 
 /// Automated accessibility audits (FEATURE-MAP SET-ACC-01, BL-070; AL1-SPEC-0014 UI quality gate "accessibility"):
 /// `performAccessibilityAudit()` with every audit type on the main To-do screens (My Day, Planned list and month, Lists,
-/// a task's details, Settings and Settings → Account & Cloud, the Plan for me sheet with its guest gate), in the light
-/// and the dark theme and at a large Dynamic Type size (Accessibility XL), on the synthetic fixtures
-/// (HEYGENDA_FIXTURES=1). The issues of each group of screens are collected and reported in one failure per test, so a
-/// CI run names all of them at once (screen, audit type, element).
+/// Todelora Spaces and the Home Space, a task's details, Settings and Settings → Account & Cloud, the Plan for me sheet
+/// with its guest gate), in the light and the dark theme and at a large Dynamic Type size (Accessibility XL), on the
+/// synthetic fixtures (HEYGENDA_FIXTURES=1). The issues of each group of screens are collected and reported in one
+/// failure per test, so a CI run names all of them at once (screen, audit type, element).
 final class AccessibilityAuditTests: XCTestCase {
     struct Screen {
         let name: String
@@ -22,6 +22,9 @@ final class AccessibilityAuditTests: XCTestCase {
         Screen(name: "planned-list", tab: "planned") { $0.buttons["Previous day"] },
         Screen(name: "planned-month", select: "calendar") { $0.buttons["Previous month"] },
         Screen(name: "lists", tab: "lists") { $0.buttons["nav-view-myday"] },
+        // Todelora Spaces (BL-091): the catalogue and the Home dashboard (Home is on in the fixtures).
+        Screen(name: "spaces", select: "spaces") { $0.descendants(matching: .any)["space-card-home"] },
+        Screen(name: "space-home", select: "space:sp_home") { $0.descendants(matching: .any)["space-composer"] },
     ]
     static let more: [Screen] = [
         Screen(name: "task", select: "Send the workshop agenda") { $0.staticTexts["Book the room"] },

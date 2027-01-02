@@ -178,8 +178,10 @@ public actor SyncEngine {
         set(.syncing)
         do {
             try await push(tenant)
+            await claimPrivateSpaces(tenant)
             try await pull(tenant)
             try mergeDuplicateTags()
+            try store.write { try SpaceSync.finishMoves(in: $0) }
             try await downloadPictures(tenant)
             // Conflict copies are created while pushing, and each task change carries one completion record (history
             // made before Cloud Sync included): send what is waiting in this same run, in a bounded number of rounds.
@@ -205,12 +207,16 @@ public actor SyncEngine {
         } else if e.code == "ENTITLEMENT_REQUIRED" {
             let readOnly = e.body?.string("entitlement_state") == "read_only"
             set(readOnly ? .readOnlyPlan : .planRequired,
-                readOnly ? "The plan ended: cloud data is read-only. New changes stay on this device." : "Cloud Sync needs a paid plan for this space. Your data stays on this device.")
+                readOnly ? "The plan ended: cloud data is read-only. New changes stay on this device."
+                    : "Cloud Sync is not available for this account on this server yet. Your data stays on this device, and Todelora tries again later.")
         } else if e.code == "UNAUTHENTICATED" || e.code == "REFRESH_INVALID" || e.code == "REFRESH_REUSED" || e.status == 401 {
             set(.authRequired, "Sign in again to resume Cloud Sync. Nothing was deleted.")
         } else if e.code == "TENANT_NOT_FOUND" {
             if var s = api.session, sessionSpace() != nil { s.syncEnabled = false; api.session = s }
             set(.errorPermanent, "You no longer have access to this space. Sync stopped; your local data is kept.")
+        } else if CloudLimits.isLimit(code: e.code) || e.status == 507 {
+            // A Free limit (D-048): the server's words; local data is kept and the next change or sync tries again.
+            set(.errorPermanent, "\(e.message) Your changes stay on this device.")
         } else if e.status >= 500 || e.status == 429 || e.status == 408 {
             set(.errorRetryable, "The cloud is busy. Todelora will retry.")
         } else {
@@ -245,6 +251,8 @@ public actor SyncEngine {
             for kind in Kind.allCases {
                 for r in try Store.records(kind, in: db) where r.version == nil && !(remoteIds[kind]?.contains(r.id) ?? false) {
                     if kind == .tagLink, TagLink(json: r.json).removed { continue }
+                    // A Private Space is never sent as a create (the cloud refuses it): one it does not have stays here.
+                    if kind == .spaceConfig, SpaceRules.isPrivate(SpaceConfig(json: r.json)) { continue }
                     try Store.enqueue(kind, r.id, in: db)
                 }
             }
@@ -270,12 +278,47 @@ public actor SyncEngine {
 
     // MARK: - Push
 
+    // MARK: - Private Spaces (BL-094, backend ADR 0011)
+
+    /// Claimed once per engine (app start); a quiet refusal also ends the attempt for this run of the app.
+    private var privateSpacesClaimed = false
+    /// The Private Spaces the last claim answered (empty until a claim succeeded). No address.
+    public private(set) var claimedPrivateSpaces: [ClaimedPrivateSpace] = []
+
+    /// Claims the Private Spaces an operator assigned to the signed-in account's verified address: POST
+    /// /v1/private-spaces/claim in the synced space, which is always the personal one. Idempotent on the server, so it
+    /// runs once per app start, after the push and before the pull that brings a newly provisioned Space (its tag and
+    /// configuration). PERSONAL_SPACE_REQUIRED, ENTITLEMENT_REQUIRED (no sync plan), FORBIDDEN (demo) or an older server
+    /// (404) end the attempt quietly for this run; a network or server error tries again at the next sync. Never stops
+    /// the sync and never sends an address.
+    func claimPrivateSpaces(_ tenant: String) async {
+        guard !privateSpacesClaimed else { return }
+        do {
+            let answer = try await api.call("POST", "/v1/private-spaces/claim", tenant: tenant)
+            claimedPrivateSpaces = (answer.array("private_spaces") ?? []).compactMap(\.object).compactMap { o in
+                guard let id = o.string("space_config_id"), !id.isEmpty else { return nil }
+                return ClaimedPrivateSpace(spaceConfigId: id, displayName: o.string("display_name") ?? "", template: o.string("template") ?? "",
+                                           isNew: o.bool("new") == true)
+            }
+            privateSpacesClaimed = true
+        } catch let e as APIError where !e.isNetwork && (400..<500).contains(e.status) && ![401, 408, 429].contains(e.status) {
+            privateSpacesClaimed = true
+        } catch {
+            // Tried again at the next sync.
+        }
+    }
+
     /// mutation id -> completion record id sent with it (append_completion).
     private var sentCompletions: [String: String] = [:]
 
     func push(_ tenant: String) async throws {
         sentStamps.removeAll()
-        let pending = store.outbox().sorted { ($0.kind.pushOrder, $0.seq) < ($1.kind.pushOrder, $1.seq) }
+        // Containers before contents; a Space's deletion before tag deletions (BL-091).
+        let outbox = store.outbox()
+        let deleted = Set(outbox.filter { store.record($0.kind, $0.id)?.deletedUtc != nil }.map(\.seq))
+        let pending = outbox.sorted {
+            ($0.kind.pushRank(deleted: deleted.contains($0.seq)), $0.seq) < ($1.kind.pushRank(deleted: deleted.contains($1.seq)), $1.seq)
+        }
         var batch: [(OutboxRow, JSONObject)] = []
         var bytes = 0
         for row in pending {
@@ -322,6 +365,8 @@ public actor SyncEngine {
         case (nil, true):
             return nil // created and deleted before it ever synced
         case (nil, false):
+            // Only a claim provisions a Private Space; a create would be refused (422 SPACE_NOT_AVAILABLE).
+            if row.kind == .spaceConfig, SpaceRules.isPrivate(SpaceConfig(json: r.json)) { return nil }
             m["action"] = "create"; m["resource"] = .object(local)
         case (let v?, true):
             m["action"] = "delete"; m["base_version"] = .int(v)
@@ -428,6 +473,18 @@ public actor SyncEngine {
                     try Store.enqueue(.task, row.id, in: db)
                 }
             }
+        case "conflict" where row.kind.isSpace:
+            // Todelora Spaces: the cloud's configuration is adopted, an item keeps this edit on the newer version. No copies.
+            try store.write { db in
+                try SpaceSync.conflict(row, result, in: db)
+                try Store.completeOutbox(row.kind, row.id, mutationId: row.mutationId, in: db)
+            }
+        case "rejected" where row.kind == .tag && result.string("code") == "TAG_IN_USE":
+            // A Space on another device uses the tag deleted here: the cloud kept it, and so does this device.
+            try store.write { db in
+                if try Store.record(.tag, row.id, in: db)?.deletedUtc != nil { try SpaceSync.restoreTag(row, in: db) }
+                try Store.completeOutbox(row.kind, row.id, mutationId: row.mutationId, in: db)
+            }
         case "conflict":
             try store.write { db in
                 if try self.adoptOwnEarlierCreate(row, result, in: db) { return }
@@ -437,7 +494,7 @@ public actor SyncEngine {
         default:
             try store.write { db in
                 // Tags: a duplicate name (merged after the pull) or a link to something gone. Nothing for the user to do.
-                if row.kind != .tag && row.kind != .tagLink {
+                if (row.kind != .tag && row.kind != .tagLink) || CloudLimits.isLimit(code: result.string("code")) {
                     let message = result.string("message") ?? "The cloud did not accept this change."
                     try Store.addIssue(row.kind, row.id, title: try self.title(row.kind, row.id, in: db),
                                        message: "Not synced: \(message) It is still on this device.", in: db)
@@ -467,6 +524,8 @@ public actor SyncEngine {
         switch kind {
         case .note: return Note(json: r.json).displayTitle
         case .list, .group, .noteFolder, .tag: return r.json.string("name") ?? "Item"
+        case .spaceConfig: return SpaceRules.displayName(SpaceConfig(json: r.json)) + " Space"
+        case .spaceItem: return SpaceRules.itemTypeName(SpaceItem(json: r.json).itemType) + " in a Space"
         default: return r.json.string("title") ?? "Item"
         }
     }
@@ -520,7 +579,7 @@ public actor SyncEngine {
             }
         case .list, .noteFolder, .group:
             break // containers: the server version wins; contents keep their ids
-        case .tag, .tagLink:
+        case .tag, .tagLink, .spaceConfig, .spaceItem:
             report = false
         }
         if let current, !currentDeleted { try applyRecord(row.kind, current, force: true, in: db) }
@@ -658,6 +717,7 @@ public actor SyncEngine {
             }
         case .task: workspace.reminders.cancel(taskId: id)
         case .event: workspace.reminders.cancel(eventId: id)
+        case .spaceConfig: try SpaceSync.dropItems(ofSpace: id, in: db) // its tags, links and tasks stay
         default: break
         }
     }
@@ -699,9 +759,35 @@ public actor SyncEngine {
         let note = mutation.object("resource") ?? mutation.object("changes") ?? [:]
         for sha in (note.array("assets") ?? []).compactMap(\.string) {
             let row = try store.read { try Row.fetchOne($0, sql: "SELECT * FROM blobs WHERE purpose = 'note' AND sha256 = ?", arguments: [sha]) }
-            guard let row, (row["uploaded"] as Int64) == 0, let data = workspace.blobData(.notePicture, sha) else { continue }
-            _ = try await api.raw("PUT", "/v1/note-assets/\(sha)", body: data, contentType: row["mime"] ?? "application/octet-stream", tenant: tenant)
-            try store.write { try $0.execute(sql: "UPDATE blobs SET uploaded = 1 WHERE purpose = 'note' AND sha256 = ?", arguments: [sha]) }
+            guard let row, (row["uploaded"] as Int64) == 0, (row["error"] as String?) == nil, let data = workspace.blobData(.notePicture, sha) else { continue }
+            do {
+                _ = try await api.raw("PUT", "/v1/note-assets/\(sha)", body: data, contentType: row["mime"] ?? "application/octet-stream", tenant: tenant)
+                try store.write { try $0.execute(sql: "UPDATE blobs SET uploaded = 1 WHERE purpose = 'note' AND sha256 = ?", arguments: [sha]) }
+            } catch let e as APIError {
+                if SyncEngine.retryLater(e) { throw e }
+                // Refused for good (no room on the plan, too large): the picture stays on this device and is not sent
+                // again; the note still syncs, and Sync issues says why.
+                try refuse(.note, mutation.string("resource_id"), purpose: "note", sha: sha, e, what: "The picture")
+            }
+        }
+    }
+
+    /// Worth another try at the next sync: offline, signed out, a plan gate, or a busy server. Not a plan limit
+    /// (`507 STORAGE_QUOTA_EXCEEDED`, `422 LIMIT_REACHED`) or a file the server will never take.
+    static func retryLater(_ e: APIError) -> Bool {
+        if CloudLimits.isLimit(code: e.code) || e.status == 507 { return false }
+        return e.isNetwork || e.status == 401 || e.status == 403 || e.status >= 500 || e.status == 429 || e.status == 408
+    }
+
+    /// Marks a picture or file as refused (never uploaded again) and, for a plan limit, lists it in Sync issues with the
+    /// server's message.
+    private func refuse(_ kind: Kind, _ id: String?, purpose: String, sha: String, _ e: APIError, what: String) throws {
+        try store.write { db in
+            try db.execute(sql: "UPDATE blobs SET error = ? WHERE purpose = ? AND sha256 = ?", arguments: [e.message, purpose, sha])
+            if let id, CloudLimits.isLimit(code: e.code) || e.status == 507 {
+                try Store.addIssue(kind, id, title: try self.title(kind, id, in: db),
+                                   message: "Not synced: \(e.message) \(what) is still on this device.", in: db)
+            }
         }
     }
 
@@ -715,9 +801,9 @@ public actor SyncEngine {
                 _ = try await api.raw("PUT", "/v1/task-files/\(sha)", body: data, contentType: "application/octet-stream", tenant: tenant)
                 try store.write { try $0.execute(sql: "UPDATE blobs SET uploaded = 1 WHERE purpose = 'task' AND sha256 = ?", arguments: [sha]) }
             } catch let e as APIError {
-                if e.isNetwork || e.status == 401 || e.status == 403 || e.status >= 500 || e.status == 429 || e.status == 408 { throw e }
+                if SyncEngine.retryLater(e) { throw e }
                 // Refused for good (too large, no room): the task still syncs; the user sees why on the task.
-                try store.write { try $0.execute(sql: "UPDATE blobs SET error = ? WHERE purpose = 'task' AND sha256 = ?", arguments: [e.message, sha]) }
+                try refuse(.task, mutation.string("resource_id"), purpose: "task", sha: sha, e, what: "The file")
             }
         }
     }

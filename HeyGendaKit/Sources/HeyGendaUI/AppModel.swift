@@ -107,6 +107,11 @@ public final class AppModel {
     public private(set) var events: [CalendarEvent] = []
     public private(set) var tags: [Tag] = []
     public private(set) var tagLinks: [TagLink] = []
+    /// Todelora Spaces (BL-091): configurations and items of this partition.
+    public private(set) var spaceConfigs: [SpaceConfig] = []
+    public private(set) var spaceItems: [SpaceItem] = []
+    /// A Space or the catalogue to open in the To-do navigation (set by the Spaces screens, read by TodoNavigation).
+    public var openSpaceRequest: TaskSource?
     public private(set) var syncIssues: [SyncIssue] = []
     public private(set) var outboxCount = 0
     public private(set) var revision = 0
@@ -160,6 +165,12 @@ public final class AppModel {
     /// When Cloud Sync runs (adaptive sync, BL-098): the server's policy while it offers one, else every few minutes and
     /// shortly after a local change. Follows the active partition's engine.
     @ObservationIgnored public private(set) var adaptive: AdaptiveSyncDriver!
+    /// Cloud Sync turns itself on for a signed-in account (BL-102, D-047): at sign-in and at start. Off only in tests
+    /// that drive the merge step by step.
+    public let automaticCloudSync: Bool
+    @ObservationIgnored private var autoRetry: Task<Void, Never>?
+    @ObservationIgnored private var resolving: Task<Void, Error>?
+    @ObservationIgnored private var autoRunning: Task<AutoSyncOutcome, Never>?
     let prefs: UserDefaults
     let secrets: SecretStore
     public let notifier: NotificationScheduler
@@ -181,7 +192,8 @@ public final class AppModel {
     public init(root: URL, environment: BuildEnvironment, secrets: SecretStore, prefs: UserDefaults = .standard,
                 now: (() -> Date)? = nil, zone: TimeZone = .current, features sessionFeatures: FeatureState? = nil,
                 notesEditorDirectory: URL? = NotesEditorFiles.bundled, telemetryTransport: TelemetryTransport? = nil,
-                transport: HTTPTransport = URLSessionTransport()) {
+                transport: HTTPTransport = URLSessionTransport(), automaticCloudSync: Bool = true) {
+        self.automaticCloudSync = automaticCloudSync
         self.notesEditorDirectory = notesEditorDirectory
         self.environment = environment
         self.prefs = prefs
@@ -289,6 +301,13 @@ public final class AppModel {
     /// Records one registry event when usage statistics are on (never otherwise).
     public func track(_ event: TelemetryEvent) { telemetry.track(event) }
 
+    /// Counts a task event (when usage statistics are on), except for tasks of a sensitive Space (Health or a Private
+    /// Space): they stay out of usage statistics (BL-091 privacy).
+    public func trackTask(_ taskId: String, _ event: TelemetryEvent) {
+        if !workspace.isSensitiveTask(taskId) { track(event) }
+    }
+
+
     /// Settings → Privacy & data → Share usage statistics.
     public func setUsageStatistics(_ on: Bool) {
         telemetry.setEnabled(on)
@@ -341,6 +360,8 @@ public final class AppModel {
     /// tag's name).
     public func assignTag(_ tagId: String, objectType: String, ref: String) throws {
         try workspace.assign(tagId: tagId, objectType: objectType, ref: ref)
+        // A task of a sensitive Space (Health, a Private Space) is never counted (BL-091 privacy).
+        if objectType == "task" && workspace.isSensitiveTask(ref) { return }
         if let o = TelemetryEvent.TagObject(rawValue: objectType) { track(.tagApplied(o)) }
         if objectType == "task", let name = tags.first(where: { $0.id == tagId })?.name ?? workspace.tags().first(where: { $0.id == tagId })?.name,
            let color = ColorTag(tagName: name) {
@@ -397,6 +418,12 @@ public final class AppModel {
         events = workspace.events()
         tags = workspace.tags()
         tagLinks = workspace.links()
+        spaceConfigs = workspace.spaceConfigs()
+        spaceItems = workspace.spaceItems()
+        // Reminders of tasks in a sensitive Space never show the task (BL-091 privacy); a task that joins or leaves
+        // one is planned again with the right content.
+        let changed = notifier.setSensitive(Workspace.sensitiveTaskIds(configs: spaceConfigs, links: tagLinks))
+        for t in tasks where changed.contains(t.id) { notifier.sync(task: t) }
         syncIssues = workspace.store.syncIssues()
         outboxCount = workspace.store.outbox().count
         revision += 1
@@ -426,7 +453,7 @@ public final class AppModel {
         let before = task.json
         let completing = !task.completed
         workspace.setCompleted(task.id, completing)
-        track(completing ? .taskCompleted : .taskReopened)
+        trackTask(task.id, completing ? .taskCompleted : .taskReopened)
         if completing {
             offerUndo(task.recurrence != nil && task.dueDate != nil ? "Moved to the next occurrence" : "Completed") { [weak self] in
                 guard let self else { return }
@@ -464,7 +491,7 @@ public final class AppModel {
 
     public func delete(_ task: TodoTask) {
         guard let json = workspace.deleteTask(task.id) else { return }
-        track(.taskDeleted)
+        trackTask(task.id, .taskDeleted)
         offerUndo("Task deleted") { [weak self] in self?.workspace.restore(.task, json) }
     }
 
@@ -546,6 +573,8 @@ public final class AppModel {
         if api.signedIn, api.session?.tenantId == nil { try? await resolveSpace() }
         else if api.signedIn { await refreshSpaces() }
         await refreshFileLimits()
+        // Signed in but never set up (offline at sign-in, an older install, a plan the server refused): turn it on.
+        if automaticCloudSync, api.signedIn, api.session?.syncEnabled != true { await autoSync(chosen: false) }
     }
 
     /// Endpoints are looked up only once the user starts using the cloud (opt-in, ADR 0001).
@@ -570,6 +599,7 @@ public final class AppModel {
     /// second model on the same folder (an app restart), so the closed model does not keep syncing the same database.
     func close() {
         syncTask?.cancel(); syncTask = nil
+        autoRetry?.cancel()
         adaptive?.stop()
         if let observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
     }
@@ -604,6 +634,144 @@ public final class AppModel {
         // The space this device already knows for the account (its partition, or the session it is signing in again to).
         knownSpace = entry.tenantId ?? (before?.userId == s.userId && before?.inPersonalSpace == true ? before?.tenantId : nil)
         try await resolveSpace()
+        // Signing in with email turns Cloud Sync on (BL-102, D-047): this device's data joins the account with a notice.
+        if automaticCloudSync { await autoSync(chosen: true) }
+    }
+
+    // MARK: - Cloud Sync on at sign-in (BL-102, D-047, D-048)
+
+    /// What ``autoSync(chosen:)`` did.
+    public enum AutoSyncOutcome: Equatable, Sendable {
+        /// No account on this device: local only.
+        case signedOut
+        /// Turned off on this device (or access to its space ended): stays off until the user turns it on or signs in again.
+        case turnedOff
+        case alreadyOn
+        /// This partition's data belongs to another space or account (MIG-09/MIG-10): nothing set up.
+        case otherData
+        /// The server does not offer sync for the plan (an older server; Free includes sync, D-048): tried again later.
+        case planRequired
+        /// The cloud could not be asked (offline, busy): tried again later.
+        case failed
+        /// On; `uploaded` tasks of this device the cloud did not have joined the account.
+        case enabled(uploaded: Int)
+    }
+
+    /// Shown when a server still refuses Cloud Sync for the plan.
+    public static let syncNotOfferedMessage = "Cloud Sync is not available for this account on this server yet. Your tasks stay on this device, and Todelora tries again later."
+
+    /// The data on this device the cloud has never had (tasks only: what the notice counts).
+    func localOnlyTaskCount() -> Int {
+        (try? workspace.store.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM records WHERE kind = 'task' AND version IS NULL AND deleted_utc IS NULL")
+        }) ?? 0
+    }
+
+    /// Turns Cloud Sync on for the signed-in account (BL-102): its Personal space (made with `POST /v1/tenants` when it
+    /// has none, MIG-10), this device's data merged into it without a question (nothing replaced or deleted, no
+    /// duplicates), and a notice says how many tasks joined. `chosen`: right after a sign-in or when the user turns it
+    /// on; false at start and on retries, when a Cloud Sync the user turned off stays off. Offline, or a server that
+    /// refuses sync for the plan (403 `ENTITLEMENT_REQUIRED`, `features.sync` false): everything stays local and it is
+    /// tried again in 15 minutes. Never throws.
+    @discardableResult
+    public func autoSync(chosen: Bool) async -> AutoSyncOutcome {
+        // One at a time (sign-in, start-up and Settings can ask together): a later ask waits for the running one and
+        // takes its answer, unless the user chose Cloud Sync (a sign-in, Turn on), which then runs as chosen.
+        if let running = autoRunning {
+            let answer = await running.value
+            if !chosen { return answer }
+        }
+        let task = Task { await self.autoSyncOnce(chosen: chosen) }
+        autoRunning = task
+        defer { autoRunning = nil }
+        return await task.value
+    }
+
+    private func autoSyncOnce(chosen: Bool) async -> AutoSyncOutcome {
+        guard api.signedIn, let start = api.session else { return .signedOut }
+        if start.syncEnabled { autoRetry?.cancel(); return .alreadyOn }
+        let entry = partitions.active
+        guard entry.userId == start.userId else { return .otherData } // MIG-09: never another account's partition
+        if !chosen, entry.tenantId != nil, entry.syncOn == false { return .turnedOff }
+        if lostActiveSpace { return .turnedOff }
+        do {
+            try await ensureEndpoints()
+            if api.session?.tenantId == nil { try await resolveSpace() }
+        } catch {
+            return autoFailed()
+        }
+        guard let s = api.session, s.userId == start.userId, let tenant = s.tenantId else { return autoFailed() }
+        do {
+            let rights = try await api.entitlements(tenant: tenant)
+            entitlements = rights
+            if rights.object("features")?.bool("sync") == false { return syncNotOffered() }
+        } catch let e as APIError where e.code == "ENTITLEMENT_REQUIRED" || e.status == 403 {
+            return syncNotOffered()
+        } catch let e as APIError where e.code == "TENANT_NOT_FOUND" {
+            return .failed
+        } catch {
+            return autoFailed()
+        }
+        let uploaded = localOnlyTaskCount()
+        await enableSync()
+        guard api.session?.syncEnabled == true else {
+            // Refused before anything was set up (this partition belongs to another space): nothing merged.
+            return syncStatus.state == .errorPermanent ? .otherData : autoFailed()
+        }
+        switch syncStatus.state {
+        case .planRequired, .readOnlyPlan:
+            // An older server refused the first download for the plan: nothing was sent; off again, tried later.
+            if var off = api.session { off.syncEnabled = false; api.session = off; session = off }
+            updateSyncSchedule()
+            return syncNotOffered()
+        case .offline, .errorRetryable:
+            // On, the first merge could not finish: the schedule keeps trying (nothing is lost, the queue stays).
+            autoRetry?.cancel()
+            show(syncOnNotice(uploaded: 0))
+            return .enabled(uploaded: 0)
+        default:
+            autoRetry?.cancel()
+            show(syncOnNotice(uploaded: uploaded))
+            return .enabled(uploaded: uploaded)
+        }
+    }
+
+    /// "Cloud Sync is on · 3 tasks from this Mac are now in your account".
+    func syncOnNotice(uploaded: Int) -> String {
+        #if os(macOS)
+        let device = "this Mac"
+        #else
+        let device = "this iPhone"
+        #endif
+        switch uploaded {
+        case 0: return "Cloud Sync is on"
+        case 1: return "Cloud Sync is on · 1 task from \(device) is now in your account"
+        default: return "Cloud Sync is on · \(uploaded) tasks from \(device) are now in your account"
+        }
+    }
+
+    private func syncNotOffered() -> AutoSyncOutcome {
+        syncStatus = SyncStatus(state: .planRequired, message: AppModel.syncNotOfferedMessage)
+        scheduleAutoRetry()
+        return .planRequired
+    }
+
+    private func autoFailed() -> AutoSyncOutcome {
+        if syncStatus.state != .errorRetryable {
+            syncStatus = SyncStatus(state: .offline, message: "Cloud Sync turns on when the cloud can be reached. Your tasks stay on this device.")
+        }
+        scheduleAutoRetry()
+        return .failed
+    }
+
+    /// Tries again in 15 minutes (and at the next start, and when Settings opens).
+    private func scheduleAutoRetry() {
+        autoRetry?.cancel()
+        autoRetry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 15 * 60 * 1_000_000_000)
+            guard !Task.isCancelled, let self, self.api.signedIn, self.api.session?.syncEnabled != true else { return }
+            await self.autoSync(chosen: false)
+        }
     }
 
     /// The space this account's data on this device belongs to, kept while the space list is incomplete.
@@ -614,6 +782,16 @@ public final class AppModel {
     /// incomplete (AL1-SPEC-0022 §13) and no space is known here yet, the account stays signed in without a space,
     /// says so plainly and tries again later; nothing is created and nothing on this device changes.
     func resolveSpace(attempt: Int = 0) async throws {
+        // One resolution at a time: start-up, sign-in and Cloud Sync's own start can ask together, and two answers of
+        // "no space yet" would make two Personal spaces (BL-102).
+        if let running = resolving { return try await running.value }
+        let task = Task { try await self.resolveSpaceOnce(attempt: attempt) }
+        resolving = task
+        defer { resolving = nil }
+        try await task.value
+    }
+
+    private func resolveSpaceOnce(attempt: Int) async throws {
         guard var info = api.session else { return }
         let space: APIClient.Space
         do {
@@ -680,7 +858,10 @@ public final class AppModel {
         await refreshFileLimits()
     }
 
+    /// Settings → Turn off: stops syncing on this device (changes keep being queued). It stays off at the next start
+    /// until the user turns it on again or signs in again (BL-102).
     public func pauseSync() async {
+        autoRetry?.cancel()
         await adaptive?.closing(timeout: 2)
         adaptive?.stop()
         await sync.pause()
@@ -722,6 +903,7 @@ public final class AppModel {
         spaces = []
         spacesPartial = false
         spaceRetry?.cancel()
+        autoRetry?.cancel()
         knownSpace = nil
         syncTask?.cancel(); syncTask = nil
         await sync.close()

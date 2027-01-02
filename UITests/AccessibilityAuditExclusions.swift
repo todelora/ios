@@ -33,7 +33,43 @@ extension AccessibilityAuditTests {
                        reason: "contrast: false reading, tokens pass (\(tokens)), see strategy DOCUMENTATION_GAPS")
     }
 
-    static let exclusions: [AuditExclusion] = clipped + contrasts + monthDays + drawnByTheSystem
+    static let exclusions: [AuditExclusion] = clipped + contrasts + monthDays + drawnByTheSystem + spaces
+
+    // Todelora Spaces (BL-091): the catalogue cards and the Home dashboard (shared kit screens in the Lists tab), same
+    // tokens as todelora/macos. First reported in run 53224536112.
+    static let spaces: [AuditExclusion] = [
+        contrast("spaces", "'Spaces gather tasks around a part of your life. A task can be in several Spaces and is still one task: completing or deleting it works as everywhere else. Turning a Space off hides it and deletes nothing.'",
+                 "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("spaces", "'Wishes, experiences, hobbies and rest. No pressure and no overdue counts.'", "text-muted on panel 5.8:1 light, 7.9:1 dark"),
+        contrast("spaces", "'Appointments, preventive checks and routines. Kept private: no previews, no suggestions.'", "text-muted on panel 5.8:1 light, 7.9:1 dark"),
+        contrast("spaces", "'Health'", "text on panel 12.2:1 light, 12.7:1 dark"),
+        contrast("space-home", "'All open tasks'", "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("space-home", "'Coming up in the next 14 days'", "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("space-home", "'Routines'", "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("space-home", "'This Space'", "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("space-home", "'Show in the navigation'", "text on chrome 11.5:1 light, 14.6:1 dark"),
+        contrast("space-home", "'Show progress (done out of all tasks)'", "text on chrome 11.5:1 light, 14.6:1 dark"),
+        contrast("space-home", "'Tomorrow'", "task row date, text-muted on panel 5.8:1 light, 7.9:1 dark"),
+        contrast("space-home", "'Water the plants'", "text on panel 12.2:1 light, 12.7:1 dark"),
+        // The Home dashboard's add bar (the category menu has its own row on the iPhone, todelora/macos#17) and the
+        // routine's date: fully visible at the default size in small-space-home.png and large-space-home.png (run
+        // 53247835893 readings). At Accessibility XL the one-line field's placeholder "Add a task to Home" does not fit
+        // a phone's width; a text field scrolls and VoiceOver reads its label in full (as the My Day composer).
+        AuditExclusion(screen: "space-home", type: .textClipped, element: "'New task in Home'",
+                       reason: "text clipped: visible at the default size (small/large-space-home.png); one-line text field placeholder at AX-XL"),
+        visible("space-home", "'Tomorrow'", "small-space-home.png, large-space-home.png"),
+        // The Lists tab's Work list moved down under the new Spaces section, and the pinned Home Space row in it
+        // (reported at Accessibility XL in run 53237345894).
+        contrast("lists", "'Work'", "text on chrome 11.5:1 light, 14.6:1 dark"),
+        contrast("lists", "'Home'", "text on chrome 11.5:1 light, 14.6:1 dark"),
+    ]
+    // Catalogue cards at the default size: "partially unsupported" readings on card texts that use the app's Dynamic
+    // Type fonts; the same screen audited at Accessibility XL reports no Dynamic Type or clipping finding.
+    + ["'Goals'", "'Home'", "'On'", "'Recurring chores, upcoming maintenance, repairs and bills.'",
+       "'Your ambitions, their milestones and the next step for each.'"].map {
+        AuditExclusion(screen: "spaces", type: .dynamicType, element: $0, description: "Dynamic Type font sizes are partially unsupported",
+                       reason: "false reading: app Dynamic Type font; no finding at Accessibility XL")
+    }
 
     static let clipped: [AuditExclusion] = [
         visible("my-day", "'Send the workshop agenda'", "large-my-day.png"),
@@ -108,6 +144,9 @@ extension AccessibilityAuditTests {
         // Task detail: the compact DatePicker buttons (UIKit draws their text and background).
         drawn("task", .contrast, "'3:00 PM'", "compact DatePicker time button"),
         drawn("task", .contrast, "'4:00 PM'", "compact DatePicker time button"),
+        // The same buttons as the picker labels them: a narrow no-break space before PM (run 53251694841).
+        drawn("task", .contrast, "'3:00\u{202F}PM'", "compact DatePicker time button"),
+        drawn("task", .contrast, "'4:00\u{202F}PM'", "compact DatePicker time button"),
         drawn("task", .contrast, "'Nov 23, 2026'", "compact DatePicker date button"),
     ]
     // "Potentially inaccessible text" reported without an element, on a different screen in different runs (task:

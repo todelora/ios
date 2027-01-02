@@ -10,7 +10,8 @@ Real captures of the running app on the iOS Simulator, taken by the XCUITest `te
   error banners.
 - **Files:** `docs/screenshots/iphone/{light,dark}/<device>-<screen>.png`; index with screen, theme, resolution,
   device, build commit and intended use: `docs/screenshots/iphone/INDEX.md`.
-- **Screens:** My Day, Planned, Calendar, Lists, task detail with attachment and tags, contacts, search, Settings,
+- **Screens:** My Day, Planned, Calendar, Lists, task detail with attachment and tags, contacts, search, Settings, Todelora Spaces
+  (the catalogue and the Home Space, on in the fixtures),
   Plan for me and the first-run welcome (`HEYGENDA_ONBOARDING=1`). The toolbar shows the lowercase two-tone wordmark; the welcome
   shows the leaves symbol (D-046, AL1-SPEC-0026). Not applicable on iPhone: Notes and Mail (desktop modules), Magic Lists (not
   implemented on Apple); shared lists need a signed-in account.
