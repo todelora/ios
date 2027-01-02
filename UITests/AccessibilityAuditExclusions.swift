@@ -144,6 +144,9 @@ extension AccessibilityAuditTests {
         // Task detail: the compact DatePicker buttons (UIKit draws their text and background).
         drawn("task", .contrast, "'3:00 PM'", "compact DatePicker time button"),
         drawn("task", .contrast, "'4:00 PM'", "compact DatePicker time button"),
+        // The same buttons as the picker labels them: a narrow no-break space before PM (run 53251694841).
+        drawn("task", .contrast, "'3:00\u{202F}PM'", "compact DatePicker time button"),
+        drawn("task", .contrast, "'4:00\u{202F}PM'", "compact DatePicker time button"),
         drawn("task", .contrast, "'Nov 23, 2026'", "compact DatePicker date button"),
     ]
     // "Potentially inaccessible text" reported without an element, on a different screen in different runs (task:
