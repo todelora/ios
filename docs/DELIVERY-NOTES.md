@@ -192,6 +192,20 @@ is sold. Details: [FEATURE-MAP.md](FEATURE-MAP.md) CLOUD-STORE-01.
    signed-in account with the feature enabled; the screen, quota display and limit errors are implemented but were not
    exercised against DEV (see 4).
 
+## Adaptive sync (BL-098, 2027-01-02)
+
+Written on Windows and built and tested on GitHub-hosted macOS runners only (owner decision 2027-01-02); the Swift
+quality gate (`swift test`) cannot run on the authoring machine, so the local hooks were not installed and CI
+(kit-tests, build-and-test, XCUITests, screenshots) is authoritative. Heartbeat, policy, event stream, automatic task
+conflicts and the Sync schedule preference are in the shared `HeyGendaKit/Cloud/Adaptive` (mirrored from todelora/macos).
+iPhone specifics in `App/HeyGendaApp.swift`: the event stream runs only in the foreground (the kit closes it on
+`didEnterBackground`); going to the background asks iOS for a short background-task window (at most about 10 s, ended
+once nothing is pending) so the background heartbeat and a queued upload can finish; the `BGAppRefreshTask` asks to run
+no sooner than the Sync schedule interval (at least 15 minutes); coming back to the foreground syncs once through the
+adaptive schedule. Needs the owner's Mac and an iPhone or simulator: a live run against DEV with two devices (events
+within seconds in the foreground, none in the background), Settings → Account & Cloud → Sync schedule with VoiceOver and
+large Dynamic Type.
+
 ## Known gaps
 
 Nested note folders UI, loading pasted web pictures, repeating events (no contract field),
