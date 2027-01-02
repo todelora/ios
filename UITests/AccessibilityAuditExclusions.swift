@@ -54,8 +54,10 @@ extension AccessibilityAuditTests {
         // The Home dashboard's add bar: the placeholder "Add a task to Home" (label "New task in Home") beside the
         // category menu and Add; checked in the screenshots small-space-home.png and large-space-home.png.
         visible("space-home", "'New task in Home'", "small-space-home.png, large-space-home.png"),
-        // The Lists tab's Work list moved down under the new Spaces section.
+        // The Lists tab's Work list moved down under the new Spaces section, and the pinned Home Space row in it
+        // (reported at Accessibility XL in run 53237345894).
         contrast("lists", "'Work'", "text on chrome 11.5:1 light, 14.6:1 dark"),
+        contrast("lists", "'Home'", "text on chrome 11.5:1 light, 14.6:1 dark"),
     ]
     // Catalogue cards at the default size: "partially unsupported" readings on card texts that use the app's Dynamic
     // Type fonts; the same screen audited at Accessibility XL reports no Dynamic Type or clipping finding.
