@@ -33,7 +33,34 @@ extension AccessibilityAuditTests {
                        reason: "contrast: false reading, tokens pass (\(tokens)), see strategy DOCUMENTATION_GAPS")
     }
 
-    static let exclusions: [AuditExclusion] = clipped + contrasts + monthDays + drawnByTheSystem
+    static let exclusions: [AuditExclusion] = clipped + contrasts + monthDays + drawnByTheSystem + spaces
+
+    // Todelora Spaces (BL-091): the catalogue cards and the Home dashboard (shared kit screens in the Lists tab), same
+    // tokens as todelora/macos. First reported in run 53224536112.
+    static let spaces: [AuditExclusion] = [
+        contrast("spaces", "'Spaces gather tasks around a part of your life. A task can be in several Spaces and is still one task: completing or deleting it works as everywhere else. Turning a Space off hides it and deletes nothing.'",
+                 "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("spaces", "'Wishes, experiences, hobbies and rest. No pressure and no overdue counts.'", "text-muted on panel 5.8:1 light, 7.9:1 dark"),
+        contrast("spaces", "'Appointments, preventive checks and routines. Kept private: no previews, no suggestions.'", "text-muted on panel 5.8:1 light, 7.9:1 dark"),
+        contrast("spaces", "'Health'", "text on panel 12.2:1 light, 12.7:1 dark"),
+        contrast("space-home", "'All open tasks'", "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("space-home", "'Coming up in the next 14 days'", "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("space-home", "'Routines'", "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("space-home", "'This Space'", "text-muted on chrome 5.4:1 light, 9.1:1 dark"),
+        contrast("space-home", "'Show in the navigation'", "text on chrome 11.5:1 light, 14.6:1 dark"),
+        contrast("space-home", "'Show progress (done out of all tasks)'", "text on chrome 11.5:1 light, 14.6:1 dark"),
+        contrast("space-home", "'Tomorrow'", "task row date, text-muted on panel 5.8:1 light, 7.9:1 dark"),
+        contrast("space-home", "'Water the plants'", "text on panel 12.2:1 light, 12.7:1 dark"),
+        // The Lists tab's Work list moved down under the new Spaces section.
+        contrast("lists", "'Work'", "text on chrome 11.5:1 light, 14.6:1 dark"),
+    ]
+    // Catalogue cards at the default size: "partially unsupported" readings on card texts that use the app's Dynamic
+    // Type fonts; the same screen audited at Accessibility XL reports no Dynamic Type or clipping finding.
+    + ["'Goals'", "'Home'", "'On'", "'Recurring chores, upcoming maintenance, repairs and bills.'",
+       "'Your ambitions, their milestones and the next step for each.'"].map {
+        AuditExclusion(screen: "spaces", type: .dynamicType, element: $0, description: "Dynamic Type font sizes are partially unsupported",
+                       reason: "false reading: app Dynamic Type font; no finding at Accessibility XL")
+    }
 
     static let clipped: [AuditExclusion] = [
         visible("my-day", "'Send the workshop agenda'", "large-my-day.png"),
