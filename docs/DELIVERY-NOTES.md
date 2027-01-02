@@ -206,6 +206,18 @@ adaptive schedule. Needs the owner's Mac and an iPhone or simulator: a live run 
 within seconds in the foreground, none in the background), Settings → Account & Cloud → Sync schedule with VoiceOver and
 large Dynamic Type.
 
+## Cloud Sync on at email sign-in (BL-102, 2027-01-02)
+
+Written on Windows and built and tested on GitHub-hosted macOS runners only; the Swift quality gate ran in CI, not
+locally (no Swift toolchain on the authoring machine; hooks not installed, nothing bypassed). All of it is in the
+shared kit (todelora/macos#12): signing in with the email code turns Cloud Sync on (D-047) and Free includes it (D-048);
+guest data joins the account without a prompt and a notice says so ("… tasks from this iPhone are now in your
+account"); a personal space is created with `/v1/tenants` when the account has none; Settings → Account & Cloud has
+Turn off / Turn on Cloud Sync, and a turned-off sync stays off; a 403 for the plan keeps everything on this device and
+retries every 15 minutes; MIG-09 isolation is unchanged. The iPhone app keeps the kit's default (automatic Cloud Sync
+on). Needs the owner's Mac and an iPhone or simulator: a sign-in against DEV with guest tasks (notice, tasks on a second
+device), Turn off / Turn on, and the Account & Cloud screen with VoiceOver.
+
 ## Known gaps
 
 Nested note folders UI, loading pasted web pictures, repeating events (no contract field),
