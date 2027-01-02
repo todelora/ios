@@ -118,6 +118,26 @@ final class HeyGendaUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Previous month"].exists)
     }
 
+    // Todelora Spaces (BL-091): the Lists tab has Spaces; the catalogue lists the six free Spaces, works without an
+    // account, and Home (on in the fixtures) opens its dashboard.
+    func testSpacesCatalogueHasTheSixFreeSpacesAndHomeOpens() {
+        let app = launch(tab: "lists")
+        let any = app.descendants(matching: .any)
+        let row = any["nav-spaces"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Spaces in the Lists tab")
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        for id in ["my_life", "goals", "home", "health", "family", "my_year"] {
+            let card = any["space-card-\(id)"].firstMatch
+            for _ in 0..<6 where !card.exists { app.swipeUp() }
+            XCTAssertTrue(card.waitForExistence(timeout: 5), "catalogue card \(id)")
+        }
+        XCTAssertFalse(any["space-enable-home"].exists, "Home is already on")
+        app.terminate()
+        let home = launch(select: "space:sp_home")
+        XCTAssertTrue(home.descendants(matching: .any)["space-composer"].firstMatch.waitForExistence(timeout: 5), "the Home dashboard's add bar")
+    }
+
     func testSettingsHasNavigationPage() {
         let app = launch(select: "settings")
         XCTAssertTrue(app.buttons["Navigation"].waitForExistence(timeout: 3))
@@ -157,6 +177,7 @@ final class HeyGendaUITests: XCTestCase {
             ("my-day", "myday", nil), ("planned", "planned", nil), ("calendar", "planned", "calendar"), ("lists", "lists", nil),
             ("task-detail-attachment-tags", nil, "Send the workshop agenda"), ("contacts", nil, "contacts"),
             ("search", nil, "search"), ("settings", nil, "settings"), ("plan-for-me", nil, "plan"),
+            ("spaces", nil, "spaces"), ("space-home", nil, "space:sp_home"), // Todelora Spaces (BL-091)
             ("welcome", nil, nil), // first run: the leaves symbol on the welcome (D-046, AL1-SPEC-0026 BRAND-09)
         ]
         for theme in ["light", "dark"] {

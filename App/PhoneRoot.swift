@@ -51,6 +51,8 @@ struct PhoneRoot: View {
     @State private var showPlan = false
     @State private var openTask: String?
     @State private var openNote: String?
+    /// What the Lists tab shows (a view, a list, Spaces or a Space), owned here so a launch selection can open it.
+    @State private var listsSource: TaskSource?
     let select: String?
 
     init(contacts: ContactsSource, initialTab: Tab, select: String?) {
@@ -115,7 +117,7 @@ struct PhoneRoot: View {
             // Planned: Month and List (agenda) of the dated tasks (AL1-SPEC-0023 §5); events stay in the Calendar module.
             PlannedView(compact: true) { id in openTask = id }
         case .lists:
-            ListsTab(openTask: $openTask, plan: { showPlan = true })
+            ListsTab(openTask: $openTask, source: $listsSource, plan: { showPlan = true })
         case .notes:
             NotesTab(openNote: $openNote)
         }
@@ -183,10 +185,13 @@ struct PhoneRoot: View {
         }
     }
 
-    /// UI tests open a screen directly: a task or note by title, a module, Settings, search or the calendar.
+    /// UI tests open a screen directly: a task or note by title, a module, Settings, search, the calendar, Todelora
+    /// Spaces ("spaces") or one Space ("space:<id>", e.g. space:sp_home) in the Lists tab.
     func applySelection() {
         guard let select else { return }
         if select == "calendar" { tab = .planned; model.plannedMode = .month }
+        else if select == "spaces" { tab = .lists; listsSource = .spaces }
+        else if select.hasPrefix("space:") { tab = .lists; listsSource = .space(String(select.dropFirst(6))) }
         else if let m = modules.first(where: { $0.rawValue.lowercased() == select }) { module = m }
         else if select == "settings" { showSettings = true }
         else if select == "plan" { showPlan = true }
@@ -201,8 +206,8 @@ struct PhoneRoot: View {
 struct ListsTab: View {
     @Environment(AppModel.self) var model
     @Binding var openTask: String?
+    @Binding var source: TaskSource?
     let plan: () -> Void
-    @State private var source: TaskSource?
     @State private var settingsPage: SettingsPage?
     var body: some View {
         TodoNavigation(selected: source, touch: true, open: { source = $0 }, plan: plan, settings: { settingsPage = $0 })

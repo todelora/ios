@@ -218,6 +218,17 @@ retries every 15 minutes; MIG-09 isolation is unchanged. The iPhone app keeps th
 on). Needs the owner's Mac and an iPhone or simulator: a sign-in against DEV with guest tasks (notice, tasks on a second
 device), Turn off / Turn on, and the Account & Cloud screen with VoiceOver.
 
+## Todelora Spaces (BL-091, 2027-01-02)
+
+Written on Windows and built and tested on GitHub-hosted macOS runners only; the Swift quality gate ran in CI, not
+locally. The Spaces model, sync (`space_config`, `space_item`), the offline catalogue (the cloud's
+`space-templates-v1.json`, bundled byte for byte) and the screens are in the shared kit (todelora/macos#13). On the
+iPhone they open from the Lists tab (Spaces, then the pinned Spaces); turning a Space on opens its dashboard; the UI
+tests open them with `HEYGENDA_SELECT=spaces` or `space:<id>`. The fixtures turn Home on, so the To-do screenshots show
+its tag and the Lists tab its Spaces section. No automation (D-001). Needs the owner's Mac and an iPhone or simulator:
+turning Spaces on and off, the poster, a dashboard with VoiceOver and large Dynamic Type, My Year carry-over, and a
+Space turned on on another device appearing here against DEV.
+
 ## Known gaps
 
 Nested note folders UI, loading pasted web pictures, repeating events (no contract field),
